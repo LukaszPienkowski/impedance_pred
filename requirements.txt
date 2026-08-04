@@ -1,0 +1,3 @@
+python-dotenv
+scipy
+h5py

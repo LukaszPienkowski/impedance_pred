@@ -1,0 +1,6 @@
+__pycache__/
+archive/
+data/
+ml_models/
+models/
+.env

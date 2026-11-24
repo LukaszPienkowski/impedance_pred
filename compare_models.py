@@ -1,10 +1,4 @@
-"""Model Cross-Evaluation and Comparison Script.
-
-Cross-evaluates trained VAR + Random Forest models on all dataset sweeps.
-Outputs plain text summary matrices for RMSE, MAE, and MAE % metrics.
-"""
-
-from __future__ import annotations
+"""Cross-evaluate trained VAR + RF models across all network sweep datasets."""
 
 import os
 
@@ -12,106 +6,41 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
-from src.config import AVAILABLE_PLECS_MODELS, DEFAULT_ML_MODELS_DIR
-from src.features import load_and_resample
-from src.models import evaluate_pretrained_model
-
-DATASETS: dict[str, str] = {
-    key: info["data"]
-    for key, info in AVAILABLE_PLECS_MODELS.items()
-    if info.get("data")
-}
-
-MODELS: dict[str, str] = {
-    key: info["model"]
-    for key, info in AVAILABLE_PLECS_MODELS.items()
-    if info.get("model")
-}
+from src.ml import eval_saved_model, load_dq_dataset
+from src.plecs import NETWORKS
 
 
-def write_comparison_summary(df_res: pd.DataFrame, summary_file: str) -> None:
-    """Formats and writes cross-evaluation pivot matrices to disk and stdout."""
-    os.makedirs(os.path.dirname(os.path.abspath(summary_file)), exist_ok=True)
-    header = "=== MODEL EVALUATION COMPARISON SUMMARY ==="
-
-    sections = [
-        ("1. RMSE Matrix", "RMSE"),
-        ("2. MAE Matrix", "MAE"),
-        ("3. MAE % (Relative to Mean) Matrix", "MAE_pct_mean"),
-        ("4. MAE % (Relative to Parameter Range) Matrix", "MAE_pct_range"),
-    ]
-
-    with open(summary_file, "w", encoding="utf-8") as f:
-        f.write(header + "\n\n")
-        print(f"\n\n{header}\n")
-
-        for target in df_res["Target"].unique():
-            df_target = df_res[df_res["Target"] == target]
-            p_header = f"==================== Target Parameter: {target} ===================="
-            f.write(p_header + "\n")
-            print(p_header)
-
-            for title, col in sections:
-                pivot = df_target.pivot(index="Model", columns="Dataset", values=col)
-                block = f"\n{title}:\n{pivot.to_string()}\n"
-                f.write(block + "\n")
-                print(block)
-
-
-def main() -> None:
-    print("=========================================================")
-    print("  MODEL CROSS-EVALUATION & COMPARISON SUMMARY")
-    print("=========================================================\n")
-
-    results: list[dict[str, object]] = []
-
-    for ds_name, ds_path in DATASETS.items():
-        if not os.path.exists(ds_path):
-            print(f"[SKIP] Dataset file not found: {ds_path}")
+def main():
+    rows = []
+    for ds_name, ds_info in NETWORKS.items():
+        if not os.path.exists(ds_info["data"]):
             continue
+        sims = load_dq_dataset(ds_info["data"])
+        _, test_idx = train_test_split(np.arange(len(sims)), test_size=0.2, random_state=42)
 
-        print(f"\n---> Loading Dataset: {ds_name} ({ds_path})")
-        all_sims = load_and_resample(ds_path)
-        if not all_sims:
-            print(f"[WARNING] Could not load simulations for {ds_name}")
-            continue
-
-        _, test_idx = train_test_split(np.arange(len(all_sims)), test_size=0.2, random_state=42)
-
-        for model_name, model_path in MODELS.items():
-            if not os.path.exists(model_path):
-                print(f"[SKIP] Model file not found: {model_path}")
+        for m_name, m_info in NETWORKS.items():
+            if not os.path.exists(m_info["model"]):
                 continue
+            metrics = eval_saved_model(sims, m_info["model"], indices=test_idx if m_name == ds_name else None)
+            for target in ("Lg", "Rg"):
+                rows.append({"Dataset": ds_name, "Model": m_name, "Target": target, **metrics[target]})
 
-            try:
-                # Use test split only when evaluating a model on its own training dataset.
-                eval_idx = test_idx if model_name == ds_name else None
-                metrics = evaluate_pretrained_model(
-                    all_sims, model_path=model_path, eval_indices=eval_idx
-                )
-                for param, vals in metrics.items():
-                    results.append(
-                        {
-                            "Dataset": ds_name,
-                            "Model": model_name,
-                            "Target": param,
-                            "RMSE": vals["RMSE"],
-                            "MAE": vals["MAE"],
-                            "MAE_pct_mean": vals["MAE_PCT_MEAN"],
-                            "MAE_pct_range": vals["MAE_PCT_RANGE"],
-                        }
-                    )
-            except Exception as exc:
-                print(f"[ERROR] Evaluating {model_name} on {ds_name} failed: {exc}")
-
-    if not results:
-        print("\nNo evaluation results produced.")
+    if not rows:
+        print("No evaluation results produced.")
         return
 
-    df_res = pd.DataFrame(results)
-    summary_file = os.path.join(DEFAULT_ML_MODELS_DIR, "model_comparison_summary.txt")
-    write_comparison_summary(df_res, summary_file)
-    print(f"\n[OK] Full comparison summary saved to: {summary_file}")
+    df = pd.DataFrame(rows)
+    out_path = "ml_models/model_comparison_summary.txt"
+    os.makedirs("ml_models", exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        for target in df["Target"].unique():
+            sub = df[df["Target"] == target]
+            block = f"\n=== Target: {target} ===\n"
+            for col in ("RMSE", "MAE", "MAE_PCT_MEAN", "MAE_PCT_RANGE"):
+                block += f"\n{col}:\n{sub.pivot(index='Model', columns='Dataset', values=col).to_string()}\n"
+            f.write(block)
+            print(block)
+    print(f"\n[OK] Saved summary to {out_path}")
 
 
 if __name__ == "__main__":

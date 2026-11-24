@@ -1,65 +1,29 @@
-"""Entry point for running a single PLECS model simulation via XML-RPC."""
-
-from __future__ import annotations
+"""Run a single PLECS model simulation via XML-RPC and save results to TSV."""
 
 import argparse
 import os
 import sys
 
-from src.config import DEFAULT_DATA_DIR, DEFAULT_MODELS_DIR, load_plecs_env, resolve_model_path
-from src.io_utils import load_params_from_file
-from src.plecs_client import ensure_plecs_running, run_experiment
+from src.plecs import connect_plecs, load_kv_file, resolve_plecs_path, run_plecs, save_txt
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Process a single PLECS model.")
-    parser.add_argument(
-        "--model",
-        type=str,
-        default="sieciowy_baza_15kV",
-        help="Name or path of the .plecs model to simulate (default: 'sieciowy_baza_15kV')",
-    )
-    parser.add_argument(
-        "--models-dir",
-        type=str,
-        default=DEFAULT_MODELS_DIR,
-        help="Path to folder with .plecs models (default: 'models')",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=str,
-        default=DEFAULT_DATA_DIR,
-        help="Path to save results (default: 'data')",
-    )
-    args = parser.parse_args()
+def main():
+    p = argparse.ArgumentParser(description="Run a single PLECS simulation.")
+    p.add_argument("--model", default="sieciowy_baza_15kV")
+    p.add_argument("--models-dir", default="models")
+    p.add_argument("--output-dir", default="data")
+    args = p.parse_args()
 
-    target_model = resolve_model_path(args.model, args.models_dir)
-    if not target_model:
-        print(f"Error: .plecs model file not found for: '{args.model}' in '{args.models_dir}'")
-        sys.exit(1)
+    model_path = resolve_plecs_path(args.model, args.models_dir)
+    if not model_path:
+        sys.exit(f"Model not found: {args.model}")
 
-    full_model_path = os.path.abspath(target_model)
-    model_filename = os.path.basename(target_model)
-    param_file = f"{os.path.splitext(target_model)[0]}_parameters.txt"
+    stem = os.path.splitext(os.path.basename(model_path))[0]
+    param_file = f"{os.path.splitext(model_path)[0]}_parameters.txt"
+    params = load_kv_file(param_file) if os.path.isfile(param_file) else {}
 
-    print(f"Selected model: {model_filename}")
-
-    sim_params = {}
-    if os.path.isfile(param_file):
-        sim_params = load_params_from_file(param_file)
-    else:
-        print(
-            f"Notice: No parameter file found ({os.path.basename(param_file)}), "
-            "using default model parameters."
-        )
-
-    host_address, plecs_path = load_plecs_env()
-    server = ensure_plecs_running(host_address, plecs_path)
-
-    try:
-        run_experiment(server, full_model_path, sim_params, args.output_dir)
-    except Exception as exc:
-        print(f"Critical error during execution: {exc}")
+    t, vals = run_plecs(connect_plecs(), model_path, params=params)
+    save_txt(os.path.join(args.output_dir, f"{stem}_result.txt"), t, vals)
 
 
 if __name__ == "__main__":

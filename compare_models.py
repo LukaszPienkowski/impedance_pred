@@ -1,34 +1,69 @@
-"""
-Model Cross-Evaluation and Comparison Script
+"""Model Cross-Evaluation and Comparison Script.
 
 Cross-evaluates trained VAR + Random Forest models on all dataset sweeps.
 Outputs plain text summary matrices for RMSE, MAE, and MAE % metrics.
 """
 
+from __future__ import annotations
+
 import os
-import pandas as pd
+
 import numpy as np
+import pandas as pd
 from sklearn.model_selection import train_test_split
-from src.utils import load_and_resample, evaluate_pretrained_model
 
-DATASETS = {
-    'sieciowy_baza_v1': 'data/sieciowy_baza_v1_sweep.h5',
-    'with_load_local': 'data/sieciowy_baza_15kV_with_load_local_sweep.h5',
-    'without_load_local': 'data/sieciowy_baza_15kV_without_load_local_sweep.h5'
+from src.config import AVAILABLE_PLECS_MODELS, DEFAULT_ML_MODELS_DIR
+from src.features import load_and_resample
+from src.models import evaluate_pretrained_model
+
+DATASETS: dict[str, str] = {
+    key: info["data"]
+    for key, info in AVAILABLE_PLECS_MODELS.items()
+    if info.get("data")
 }
 
-MODELS = {
-    'sieciowy_baza_v1': 'ml_models/sieciowy_baza_v1_impedance_model.joblib',
-    'with_load_local': 'ml_models/sieciowy_baza_15kV_with_load_local_impedance_model.joblib',
-    'without_load_local': 'ml_models/sieciowy_baza_15kV_without_load_local_impedance_model.joblib'
+MODELS: dict[str, str] = {
+    key: info["model"]
+    for key, info in AVAILABLE_PLECS_MODELS.items()
+    if info.get("model")
 }
+
+
+def write_comparison_summary(df_res: pd.DataFrame, summary_file: str) -> None:
+    """Formats and writes cross-evaluation pivot matrices to disk and stdout."""
+    os.makedirs(os.path.dirname(os.path.abspath(summary_file)), exist_ok=True)
+    header = "=== MODEL EVALUATION COMPARISON SUMMARY ==="
+
+    sections = [
+        ("1. RMSE Matrix", "RMSE"),
+        ("2. MAE Matrix", "MAE"),
+        ("3. MAE % (Relative to Mean) Matrix", "MAE_pct_mean"),
+        ("4. MAE % (Relative to Parameter Range) Matrix", "MAE_pct_range"),
+    ]
+
+    with open(summary_file, "w", encoding="utf-8") as f:
+        f.write(header + "\n\n")
+        print(f"\n\n{header}\n")
+
+        for target in df_res["Target"].unique():
+            df_target = df_res[df_res["Target"] == target]
+            p_header = f"==================== Target Parameter: {target} ===================="
+            f.write(p_header + "\n")
+            print(p_header)
+
+            for title, col in sections:
+                pivot = df_target.pivot(index="Model", columns="Dataset", values=col)
+                block = f"\n{title}:\n{pivot.to_string()}\n"
+                f.write(block + "\n")
+                print(block)
+
 
 def main() -> None:
     print("=========================================================")
     print("  MODEL CROSS-EVALUATION & COMPARISON SUMMARY")
     print("=========================================================\n")
 
-    results = []
+    results: list[dict[str, object]] = []
 
     for ds_name, ds_path in DATASETS.items():
         if not os.path.exists(ds_path):
@@ -49,62 +84,35 @@ def main() -> None:
                 continue
 
             try:
-                # Use test split if evaluating model on its own dataset
+                # Use test split only when evaluating a model on its own training dataset.
                 eval_idx = test_idx if model_name == ds_name else None
-                metrics = evaluate_pretrained_model(all_sims, model_path=model_path, eval_indices=eval_idx)
-                
+                metrics = evaluate_pretrained_model(
+                    all_sims, model_path=model_path, eval_indices=eval_idx
+                )
                 for param, vals in metrics.items():
-                    results.append({
-                        'Dataset': ds_name,
-                        'Model': model_name,
-                        'Target': param,
-                        'RMSE': vals['RMSE'],
-                        'MAE': vals['MAE'],
-                        'MAE_pct_mean': vals['MAE_PCT_MEAN'],
-                        'MAE_pct_range': vals['MAE_PCT_RANGE']
-                    })
-            except Exception as e:
-                print(f"[ERROR] Evaluating {model_name} on {ds_name} failed: {e}")
+                    results.append(
+                        {
+                            "Dataset": ds_name,
+                            "Model": model_name,
+                            "Target": param,
+                            "RMSE": vals["RMSE"],
+                            "MAE": vals["MAE"],
+                            "MAE_pct_mean": vals["MAE_PCT_MEAN"],
+                            "MAE_pct_range": vals["MAE_PCT_RANGE"],
+                        }
+                    )
+            except Exception as exc:
+                print(f"[ERROR] Evaluating {model_name} on {ds_name} failed: {exc}")
 
     if not results:
         print("\nNo evaluation results produced.")
         return
 
     df_res = pd.DataFrame(results)
-    summary_file = os.path.join("ml_models", "model_comparison_summary.txt")
-
-    with open(summary_file, 'w', encoding='utf-8') as f:
-        header = "=== MODEL EVALUATION COMPARISON SUMMARY ==="
-        f.write(header + "\n\n")
-        print(f"\n\n{header}\n")
-
-        for target in df_res['Target'].unique():
-            df_target = df_res[df_res['Target'] == target]
-            
-            p_header = f"==================== Target Parameter: {target} ===================="
-            f.write(p_header + "\n")
-            print(p_header)
-
-            pivot_rmse = df_target.pivot(index='Model', columns='Dataset', values='RMSE')
-            pivot_mae = df_target.pivot(index='Model', columns='Dataset', values='MAE')
-            pivot_mae_mean = df_target.pivot(index='Model', columns='Dataset', values='MAE_pct_mean')
-            pivot_mae_range = df_target.pivot(index='Model', columns='Dataset', values='MAE_pct_range')
-
-            f.write("\n1. RMSE Matrix:\n" + pivot_rmse.to_string() + "\n\n")
-            f.write("2. MAE Matrix:\n" + pivot_mae.to_string() + "\n\n")
-            f.write("3. MAE % (Relative to Mean) Matrix:\n" + pivot_mae_mean.to_string() + "\n\n")
-            f.write("4. MAE % (Relative to Parameter Range) Matrix:\n" + pivot_mae_range.to_string() + "\n\n")
-
-            print("\n1. RMSE Matrix:")
-            print(pivot_rmse.to_string() + "\n")
-            print("2. MAE Matrix:")
-            print(pivot_mae.to_string() + "\n")
-            print("3. MAE % (Relative to Mean):")
-            print(pivot_mae_mean.to_string() + "\n")
-            print("4. MAE % (Relative to Range):")
-            print(pivot_mae_range.to_string() + "\n")
-
+    summary_file = os.path.join(DEFAULT_ML_MODELS_DIR, "model_comparison_summary.txt")
+    write_comparison_summary(df_res, summary_file)
     print(f"\n[OK] Full comparison summary saved to: {summary_file}")
+
 
 if __name__ == "__main__":
     main()

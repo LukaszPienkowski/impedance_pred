@@ -1,6 +1,11 @@
 __pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
 archive/
 data/
 ml_models/
 models/
+*.xlsx
 .env

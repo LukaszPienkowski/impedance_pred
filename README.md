@@ -1,6 +1,6 @@
 # PLECS Batch Simulation & Grid Impedance Estimation Wrapper
 
-This repository provides an automated Python wrapper to execute PLECS Standalone simulations via XML-RPC, conduct multi-dimensional grid parameter sweeps, and perform machine learning estimation of grid impedance ($L_g$, $R_g$) using Vector Autoregression (VAR) feature extraction and Multi-Output Random Forest regressors.
+This repository provides an automated Python wrapper to execute PLECS Standalone simulations via XML-RPC, conduct multi-dimensional grid parameter sweeps, and perform machine learning estimation of grid impedance ($L_g$, $R_g$) using Vector Autoregression (VAR) feature extraction and multi-output regressors (Random Forest, XGBoost, LightGBM, TimesFM).
 
 ---
 
@@ -8,19 +8,31 @@ This repository provides an automated Python wrapper to execute PLECS Standalone
 
 ```text
 plecs_wrapper/
-├── main.py              # Entry point for single PLECS model simulations
-├── run_sweep.py          # Script for grid parameter sweeps (SCR, Lg, Rg)
-├── analyze_var.py        # Script for VAR feature extraction & model training
-├── predict_impedance.py  # Script for predicting Lg/Rg from simulation runs
-├── compare_models.py     # Script for cross-evaluating models across datasets
+├── main.py                      # Entry point for single PLECS model simulations
+├── run_sweep.py                 # Resumable grid parameter sweeps (SCR, Lg, Rg) to HDF5
+├── analyze_var.py               # VAR feature extraction & Random Forest model training
+├── benchmark_all_var_models.py  # Multi-model VAR & TimesFM benchmark (+ Optuna tuning)
+├── train_timesfm.py             # TimesFM (200M) embedding extraction & regressor training
+├── compare_models.py            # Cross-dataset evaluation matrices across networks
+├── predict_impedance.py         # Live PLECS or HDF5 grid impedance prediction CLI
+├── run_live_scenarios.py        # Raw vs p.u. normalized evaluation on live/HDF5 scenarios
+├── run_scenarios.py             # 10-scenario 15kV evaluation with Excel export
+├── eval_10_points.py            # 10-point side-by-side comparison (with vs without load)
 ├── src/
-│   ├── utils.py         # Core helpers: XML-RPC, HDF5 I/O, Park dq transform, VAR analysis
-│   └── __init__.py
-├── models/              # PLECS model files (.plecs) & parameter sweep configs (.txt)
-├── data/                # HDF5 simulation sweep database files (.h5)
-├── ml_models/           # Trained models (.joblib), metrics (.txt), and comparison reports (.md)
-├── requirements.txt     # Python dependencies
-└── .env                 # Environment configuration (PLECS executable path)
+│   ├── config.py                # Constants, network/model registries, parameter parsing
+│   ├── io_utils.py              # Parameter files, TSV/CSV, and HDF5 streaming I/O
+│   ├── features.py              # Resampling, Park dq0 transform, VAR feature extraction
+│   ├── metrics.py               # Impedance error (|dZ|, RMSE_Z) and regression metrics
+│   ├── plecs_client.py          # PLECS XML-RPC connection lifecycle & live simulation
+│   ├── models.py                # Model loading, inference, training, and evaluation
+│   └── utils.py                 # Backward-compatibility facade re-exporting src API
+├── tests/
+│   └── test_core.py             # Unit and offline integration test suite
+├── models/                      # PLECS model files (.plecs) & sweep configs (.txt)
+├── data/                        # HDF5 simulation sweep database files (.h5)
+├── ml_models/                   # Trained models (.joblib), metrics (.txt), benchmark (.md)
+├── requirements.txt             # Python dependencies
+└── .env                         # Environment configuration (PLECS executable path)
 ```
 
 ---
@@ -49,50 +61,54 @@ plecs_wrapper/
 ## Usage Workflow
 
 ### 1. Single Simulation Execution (`main.py`)
-Simulates a specific `.plecs` model with custom or default parameter configurations:
 ```bash
 python main.py --model sieciowy_baza_15kV_with_load_local
 ```
 
 ### 2. Grid Parameter Sweeps (`run_sweep.py`)
-Executes full grid sweeps over specified parameter ranges (`SCR`, `Lg`, `Rg`) reading from `models/{model_name}_sweep_config.txt`:
+Executes resumable grid sweeps over parameter ranges (`SCR`, `Lg`, `Rg`) from `models/{model_name}_sweep_config.txt` directly over a persistent XML-RPC connection:
 ```bash
-python run_sweep.py --model sieciowy_baza_15kV_with_load_local
+python run_sweep.py --model sieciowy_baza_15kV_without_load_local
 ```
 
-### 3. Model Training (`analyze_var.py`)
-Loads simulation sweeps from `data/{model_name}_sweep.h5`, resamples $3$-phase signals at $10\text{ kHz}$, applies Park ($dq0$) transformation, extracts 42 VAR features ($p=10$), fits a Random Forest regressor for target parameters ($L_g$, $R_g$), and saves trained models and metrics to `ml_models/`:
-```bash
-python analyze_var.py --model sieciowy_baza_15kV_with_load_local
-```
+### 3. Model Training & Benchmarking
+- Train a single VAR + Random Forest model:
+  ```bash
+  python analyze_var.py --model sieciowy_baza_15kV_with_load_local
+  ```
+- Benchmark all VAR & TimesFM regressors (pass `--tune` for Optuna CV, `--no-save-models` / `--no-update-benchmark` to skip writing artifacts):
+  ```bash
+  python benchmark_all_var_models.py --no-update-benchmark
+  ```
 
 ### 4. Cross-Dataset Evaluation (`compare_models.py`)
-Evaluates all trained models across all dataset sweeps (using 20% test splits for self-dataset evaluations) and outputs plain text and Markdown comparison tables:
+Evaluates all trained models across all dataset sweeps and writes summary matrices to `ml_models/model_comparison_summary.txt`:
 ```bash
 python compare_models.py
 ```
 
-### 5. Impedance Prediction (`predict_impedance.py`)
-Predicts grid parameters ($L_g$, $R_g$) for a specific simulation output file (`.txt`) or HDF5 sweep dataset (`.h5`):
+### 5. Impedance Prediction & Scenario Evaluation
+- Single point prediction (live PLECS or `--from-dataset`):
+  ```bash
+  python predict_impedance.py --ml-model best --plecs-model with_load_local --lg 3.4mH --rg "1.2 Ohm" --from-dataset
+  ```
+- Raw vs per-unit normalized scenario comparison:
+  ```bash
+  python run_live_scenarios.py --from-dataset
+  ```
+- 10-scenario 15kV Excel report:
+  ```bash
+  python run_scenarios.py
+  ```
+- 10-point side-by-side comparison (`without_load_local` vs `with_load_local`):
+  ```bash
+  python eval_10_points.py
+  ```
+
+---
+
+## Running Tests
+
 ```bash
-python predict_impedance.py --model sieciowy_baza_v1 --file data/sieciowy_baza_v1_sweep.h5
+python -m unittest discover -s tests -v
 ```
-
----
-
-## Evaluation Metrics
-
-Evaluation reports compare model performance using:
-- **RMSE (Root Mean Squared Error)**: Measures magnitude of prediction error in physical units ($\text{H}$ for $L_g$, $\Omega$ for $R_g$).
-- **MAE (Mean Absolute Error)**: Average absolute deviation from ground truth.
-- **MAE % (Relative to Mean)**: MAE normalized by target mean ($\frac{\text{MAE}}{\bar{y}} \times 100\%$).
-- **MAE % (Relative to Range)**: MAE normalized by parameter sweep range ($\frac{\text{MAE}}{\max(y) - \min(y)} \times 100\%$).
-
-All comparative results are saved to [`ml_models/model_comparison_summary.md`](ml_models/model_comparison_summary.md).
-
----
-
-## Data Storage & Memory Optimization
-
-- **Streaming HDF5 Storage**: Sweeps stream directly into HDF5 datasets compressed with `gzip` (level 4).
-- **Disk-Level Slicing**: Data loading functions in `src/utils.py` slice the final $0.15\text{s}$ time window directly from disk, preventing `MemoryError` issues and drastically reducing RAM usage.

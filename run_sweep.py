@@ -1,4 +1,5 @@
 import os
+import sys
 import argparse
 import itertools
 import h5py
@@ -115,7 +116,7 @@ try:
         
         print(f"[{count}/{total_points}] Simulating {param_desc}...", end=" ", flush=True)
         
-        res = subprocess.run(["python", "main.py", "--model", model_name], capture_output=True, text=True)
+        res = subprocess.run([sys.executable, "main.py", "--model", model_name], capture_output=True, text=True)
         
         if os.path.exists(result_file):
             try:

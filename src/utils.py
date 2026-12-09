@@ -21,10 +21,12 @@ import joblib
 
 
 def close_plecs_process():
-    """Forces termination of plecs.exe process if running or frozen."""
+    """Forces termination of PLECS process if running or frozen."""
     try:
         if os.name == 'nt':
             subprocess.run(["taskkill", "/F", "/IM", "plecs.exe"], capture_output=True, text=True)
+        elif sys.platform == 'darwin':
+            subprocess.run(["pkill", "-x", "PLECS"], capture_output=True, text=True)
         time.sleep(2)
     except Exception:
         pass
@@ -43,12 +45,26 @@ def ensure_plecs_running(host_address, plecs_path):
         print(f"! PLECS not responding ({e}). Cleaning up stale processes and attempting restart...")
         close_plecs_process()
         try:
-            if os.path.exists(plecs_path):
-                # Start PLECS process
-                subprocess.Popen([plecs_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                print("Waiting for PLECS to initialize (15 seconds)...")
-                time.sleep(15)
+            if plecs_path and os.path.exists(plecs_path):
+                # Start PLECS process detached so child processes (e.g. embedded Octave) survive script exit
+                if sys.platform == 'darwin' and ".app" in plecs_path:
+                    app_bundle = plecs_path.split(".app")[0] + ".app"
+                    subprocess.Popen(["open", "-a", app_bundle], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    subprocess.Popen([plecs_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                print("Waiting for PLECS XML-RPC server to initialize (up to 15 seconds)...")
                 server = xmlrpc.client.ServerProxy(host_address)
+                connected = False
+                for _ in range(15):
+                    time.sleep(1)
+                    try:
+                        server.system.listMethods()
+                        connected = True
+                        break
+                    except Exception:
+                        pass
+                if not connected:
+                    raise ConnectionError(f"PLECS started, but XML-RPC did not respond at {host_address}.")
                 print("[OK] PLECS started successfully.")
             else:
                 raise FileNotFoundError(f"PLECS executable not found at {plecs_path}")
